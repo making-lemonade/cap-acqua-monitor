@@ -119,7 +119,9 @@ def parse_period(source):
           "fields":[{"key":f["key"],"name":f["name"],"unit":f["unit"],
                      "limit":f["limit"],"limit_raw":f["source_limit_text"],
                      "unit_derivation":f["unit_derivation"],
-                     "source_unit":f["source_unit"]} for f in fields if f["key"] in by_field],
+                     "source_unit":f["source_unit"],
+                     **{k:f[k] for k in ("source_unit_cell","source_unit_label") if k in f}}
+                    for f in fields if f["key"] in by_field],
           "quarantined_records":wrong_quarter,
           "analysis_source":"official CSV; original CSV and JSON archived unchanged",
           "unit_repairs":[{"name":f["name"],"original":f["source_unit"],"accepted":f["unit"]}

@@ -47,6 +47,9 @@ def csv_rows(content):
 
 REF_UNITS = json.loads((Path(__file__).resolve().parent / "unit_reference.json").read_text(encoding="utf-8"))["unit_by_parameter"]
 
+LEGIONELLA_PARAMETERS = {"legionellapneumophila", "legionellaspp"}
+UNRESOLVED_UNIT = "unità da confermare"
+
 def standard_unit(value):
     s = str(value or "").strip()
     n = normalize(s)
@@ -60,7 +63,7 @@ def standard_unit(value):
         return "UFC/100ml"
     if n in ("ufc1ml", "ufcml"):
         return "UFC/1ml"
-    if n == "ufc1l":
+    if n in ("ufcl", "ufc1l"):
         return "UFC/l"
     if n == "ntu":
         return "NTU"
@@ -79,6 +82,8 @@ def source_column_label(value):
     elif "-" in name:
         label, suffix = name.rsplit("-", 1)
         unit = standard_unit(suffix)
+        if (normalize(suffix) == "ufcl" and normalize(label) in LEGIONELLA_PARAMETERS):
+            return label.strip(), unit
         if normalize(suffix) in ("mgl","ugl","gl","ufc100ml","ufc1ml","ufc1l","ntu","f","unitaph","bql") or normalize(suffix).startswith("uscm"):
             return label.strip(), unit
     if normalize(name).startswith("conduttivit") and "20" in name:
@@ -93,6 +98,8 @@ def unit_offset(labels, unit_row):
         matched = 0
         for index, label in enumerate(labels):
             name, explicit = source_column_label(label)
+            if normalize(label).endswith("ufcl") and normalize(name) in LEGIONELLA_PARAMETERS:
+                continue
             expected = REF_UNITS.get(normalize(name))
             unit_index = index + offset
             if not expected or unit_index < 0 or unit_index >= len(unit_row):
@@ -154,14 +161,29 @@ def read_schema(rows, pid):
                 and unit != standard_unit(reference["unit"])):
             unit = standard_unit(reference["unit"])
             derivation = "source_header_repaired_from_four_plus_quarters"
+        provenance = {}
+        if normalize(name) in LEGIONELLA_PARAMETERS:
+            raw_unit_cell = at(units, i)
+            aligned_unit = standard_unit(raw_unit_cell)
+            if pid == "2025-q2" and explicit_unit is None and offset and aligned_unit == "UFC/l":
+                # These two cells are aligned even though the quarter-wide rule shifts other units.
+                unit = aligned_unit
+                derivation = "source_unit_row_verified_column"
+                provenance = {"source_unit_cell": raw_unit_cell}
+            elif explicit_unit and aligned_unit and explicit_unit != aligned_unit:
+                # The two original headers disagree. Do not select or convert a unit.
+                name = f"{name} ({UNRESOLVED_UNIT})"
+                unit = ""
+                derivation = "source_unit_conflict"
+                provenance = {"source_unit_cell": raw_unit_cell, "source_unit_label": explicit_unit}
         id = field_id(name, unit)
         if id in used:
             id = hashlib.sha1((id + str(i)).encode()).hexdigest()[:12]
         used.add(id)
         n = numeric(at(limits, i))
-        limit = n["value"] if n and not n["censored"] else None
+        limit = n["value"] if n and not n["censored"] and derivation != "source_unit_conflict" else None
         fields.append({"index": i, "key": id, "name": name, "unit": unit, "limit": limit,
-                       "source_unit": source_unit, "unit_derivation": derivation})
+                       "source_unit": source_unit, "unit_derivation": derivation, **provenance})
     if len(fields) < 40:
         raise ValueError(f"{pid}: only {len(fields)} labeled measurement columns")
     return labels, (city_index, address_index, sample_index), fields

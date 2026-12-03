@@ -14,7 +14,7 @@ import statistics
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from etl_all import OUT, TRENDS, QUARTERS, RAW, GEO_URL, save_json, reference_geography, agg_update, empty_agg
+from etl_all import OUT, TRENDS, QUARTERS, RAW, GEO_URL, save_json, reference_geography, agg_update, empty_agg, field_id
 from gziputil import deterministic_text_gzip
 
 NORMALIZED=OUT/"normalized"
@@ -37,6 +37,20 @@ def detect(v,hist,threshold,min_hist):
     return {"z":round(z,2),"reference_median":round(median,6),"history_count":len(historic),
             "direction":"high" if z>0 else "low",
             "flag":abs(z)>=threshold}
+def remove_obsolete_legionella_outputs(fields, period_ids):
+    # Retire only the four files generated with the known bad unit mappings.
+    # Do not touch outputs still referenced by an archive that could not be refreshed.
+    for name in ("Legionella pneumophila", "Legionella spp."):
+        old_keys = {
+            "2025-q2": field_id(name, "µg/l"),
+            "2026-q3": field_id(f"{name}-UFC/l", "UFC/1ml"),
+        }
+        for period, key in old_keys.items():
+            if period in period_ids and period not in fields.get(key, {}).get("periods", []):
+                (QUARTERS/period/f"{key}.json").unlink(missing_ok=True)
+                if key not in fields:
+                    (TRENDS/f"{key}.json").unlink(missing_ok=True)
+
 def main():
     config=json.loads(CONFIG.read_text(encoding="utf-8"))
     min_hist=int(config["analysis"]["min_history_quantified"])
@@ -61,7 +75,10 @@ def main():
                 raise ValueError(f"Unit collision: {key} {pid}")
             f["periods"].append(pid)
             f["limits_by_period"][pid]=field["limit"]
-            f["limit_text_by_period"][pid]=field.get("limit_raw","")
+            # Retain the original bound in the quarter schema, not as a comparable
+            # limit in the dashboard or exports when the source units disagree.
+            f["limit_text_by_period"][pid]=("" if field.get("unit_derivation")=="source_unit_conflict"
+                                            else field.get("limit_raw",""))
     if not sources:raise RuntimeError("No normalized quarterly datasets")
     periods.sort(key=lambda p:(p["year"],p["quarter"]))
     latest_pid=periods[-1]["period"]
@@ -183,6 +200,7 @@ def main():
       "failures":quality.get("issues",[])
     }
     save_json(OUT/"manifest.json",manifest)
+    remove_obsolete_legionella_outputs(fields, {p["period"] for p in periods})
     print("ASSEMBLY_OK",json.dumps({"periods":len(periods),"observations":total,"cities":len(cities),
          "params":len(fields),"latest_events":len(latest),"signals":len(alerts)}),flush=True)
 
